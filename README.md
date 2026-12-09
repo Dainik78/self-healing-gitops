@@ -92,6 +92,10 @@ During live cluster testing in `devops-stack` (`demo-app` namespace):
 
 ### Screenshots (Live Cluster Verification)
 
+**ArgoCD GitOps Sync & Resource Tree (`order-api` Healthy & Synced to `main`):**
+
+![ArgoCD GitOps Sync Tree](docs/images/argocd-sync-tree.jpg)
+
 **Control Plane (`argocd`, `argo-rollouts`, `monitoring`) & Helm Validation:**
 
 ![Control Plane and Helm Lint](docs/images/cluster-stack.png)
