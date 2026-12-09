@@ -104,6 +104,10 @@ During live cluster testing in `devops-stack` (`demo-app` namespace):
 
 ![Canary Rollback Proof](docs/images/canary-rollback-proof.png)
 
+**Prometheus `/metrics` Endpoint (`order-api`):**
+
+![Order API Prometheus Metrics](docs/images/metrics-endpoint.png)
+
 ---
 
 ## Engineering Challenges & Post-Mortem Fixes
