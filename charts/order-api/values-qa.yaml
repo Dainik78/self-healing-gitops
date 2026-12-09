@@ -1,0 +1,16 @@
+# QA environment overrides (namespace: demo-qa)
+# Single replica to stay within the 8 GB RAM budget on kind (devops-stack).
+replicaCount: 1
+
+image:
+  repository: ghcr.io/dainik78/order-api
+  tag: "latest"
+  pullPolicy: Always
+
+app:
+  version: "qa"
+  bugMode: "false"
+
+# Moderate 10% error-rate threshold before triggering automated canary rollback
+canary:
+  maxErrorRate: 0.10

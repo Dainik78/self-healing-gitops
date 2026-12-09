@@ -1,0 +1,16 @@
+# Development environment overrides (namespace: demo-dev)
+# Single replica to stay within the 8 GB RAM budget on kind (devops-stack).
+replicaCount: 1
+
+image:
+  repository: ghcr.io/dainik78/order-api
+  tag: "latest"
+  pullPolicy: Always
+
+app:
+  version: "dev"
+  bugMode: "false"
+
+# Relaxed 15% error-rate threshold for rapid dev iteration
+canary:
+  maxErrorRate: 0.15

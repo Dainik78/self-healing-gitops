@@ -43,6 +43,7 @@ When a faulty release introduces HTTP 5xx errors, Prometheus metrics trigger an 
 | **Microservice** | Python 3.12, Flask, Gunicorn | `order-api` exposing `/`, `/health`, `/metrics`, and `BUG_MODE` fault injection |
 | **Packaging** | Helm v3 (`charts/order-api`) | Parameterized `Rollout`, `Service`, `AnalysisTemplate`, and env value overrides |
 | **GitOps CD** | ArgoCD | Declarative sync from `main` with `automated.prune` and `automated.selfHeal` |
+| **Env Promotion** | Kargo (`v1.12.8`) | `Warehouse` -> `Freight` -> `Stage` (`dev` -> `qa` -> `prod`) Git promotion |
 | **Progressive Delivery** | Argo Rollouts | Canary traffic shifting (`50%` -> `25s` pause -> `AnalysisRun` gate) |
 | **Observability** | Prometheus (`monitoring` ns) | 10s scrape interval evaluating 1-minute HTTP 5xx error ratio via PromQL |
 | **DevSecOps CI** | GitHub Actions, Trivy, GHCR | Chart validation, container build, CVE gating, and image publishing |
@@ -61,17 +62,22 @@ self-healing-gitops/
 │   ├── main.py                          # Flask API with /metrics Counter & BUG_MODE
 │   └── requirements.txt                 # Flask + Gunicorn dependencies
 ├── argocd/
-│   └── application.yaml                 # ArgoCD Application (prune + selfHeal enabled)
+│   ├── application.yaml                 # Single-env ArgoCD Application (demo-app)
+│   └── applications-multi-env.yaml      # Multi-env ArgoCD Apps (demo-dev, demo-qa, demo-prod)
 ├── charts/
 │   └── order-api/
 │       ├── Chart.yaml                   # Helm chart metadata
 │       ├── values.yaml                  # Local kind defaults (order-api:v1)
+│       ├── values-dev.yaml              # Dev override (1 replica, 15% error limit)
+│       ├── values-qa.yaml               # QA override (1 replica, 10% error limit)
 │       ├── values-staging.yaml          # Staging override (1 replica, 10% error limit)
 │       ├── values-prod.yaml             # Production override (2 replicas, 5% error limit)
 │       └── templates/
 │           ├── analysis-template.yaml   # Prometheus PromQL AnalysisTemplate
 │           ├── rollout.yaml             # Argo Rollout (50% canary + analysis step)
 │           └── service.yaml             # ClusterIP Service on port 80 -> 8080
+├── kargo/
+│   └── pipeline.yaml                    # Kargo Project, Warehouse, and dev/qa/prod Stages
 ├── .gitignore
 └── README.md
 ```
@@ -152,4 +158,41 @@ kubectl argo rollouts get rollout order-api -n demo-app --watch
 ```bash
 kubectl apply -f argocd/application.yaml
 kubectl get application order-api -n argocd
+```
+
+---
+
+## Multi-Environment Promotion with Kargo (`dev` -> `qa` -> `prod`)
+
+### Why Namespaces Instead of 3 Separate Clusters?
+On an **8 GB RAM** workstation running `kind` (`devops-stack`), spinning up 3 separate Kubernetes clusters would exceed available memory. Using isolated namespaces (`demo-dev`, `demo-qa`, `demo-prod`) on a single cluster keeps RAM usage around ~2.2 GiB while exercising the full multi-environment GitOps + Kargo promotion lifecycle with zero extra hardware cost.
+
+### Responsibility Split
+1. **Kargo (`Warehouse` & `Stages`):** Watches `ghcr.io/dainik78/order-api` (`imageSelectionStrategy: Digest`, `constraint: latest`), mints immutable `Freight`, and promotes across `dev` -> `qa` -> `prod` by updating `charts/order-api/values-<env>.yaml` in Git and calling `argocd-update`.
+2. **Argo CD (`order-api-dev`, `order-api-qa`, `order-api-prod`):** Reconciles each environment's Helm values from `main` into `demo-dev`, `demo-qa`, and `demo-prod` (`kargo.akuity.io/authorized-stage` enabled).
+3. **Argo Rollouts + Prometheus:** Executes canary traffic shifting and automatically aborts/rolls back if the environment's `canary.maxErrorRate` (`0.15` in dev, `0.10` in qa, `0.05` in prod) is breached.
+
+### Apply, Inspect & Clean Up (Memory-Safe)
+```bash
+# 1. Apply multi-env Argo CD Applications and Kargo pipeline
+kubectl apply -f argocd/applications-multi-env.yaml
+kubectl apply -f kargo/pipeline.yaml
+
+# 2. (Optional) Add GitHub PAT secret in `order-api` namespace so Kargo can push promotion commits
+# kubectl create secret generic github-creds -n order-api \
+#   --from-literal=repoURL=https://github.com/Dainik78/self-healing-gitops.git \
+#   --from-literal=username=Dainik78 \
+#   --from-literal=password=<YOUR_GITHUB_PAT>
+# kubectl label secret github-creds -n order-api kargo.akuity.io/cred-type=git
+
+# 3. Inspect Kargo Warehouse, Stages, and Argo CD Applications
+kubectl get warehouse,stage,freight -n order-api
+kubectl get applications -n argocd
+
+# 4. Port-forward Kargo UI (https://localhost:8444)
+kubectl port-forward svc/kargo-api -n kargo 8444:443
+
+# 5. Clean up multi-env demo namespaces when conserving RAM
+kubectl delete -f argocd/applications-multi-env.yaml
+kubectl delete -f kargo/pipeline.yaml
 ```

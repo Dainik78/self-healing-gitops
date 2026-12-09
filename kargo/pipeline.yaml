@@ -1,0 +1,164 @@
+# Kargo v1.12+ Multi-Environment Promotion Pipeline (dev -> qa -> prod)
+#
+# Architecture & Responsibility Split:
+#   1. Kargo Warehouse   -> Watches GHCR (ghcr.io/dainik78/order-api) for new image digests and mints Freight.
+#   2. Kargo Stages      -> Promotes Freight (dev -> qa -> prod) by updating values-<env>.yaml in Git
+#                           and triggering Argo CD syncs via `argocd-update`.
+#   3. Argo CD           -> Reconciles Helm manifests from `main` into demo-dev / demo-qa / demo-prod.
+#   4. Argo Rollouts     -> Executes canary traffic shifting + Prometheus AnalysisRun auto-rollback.
+#
+# Credentials / Secrets (NEVER hardcode tokens in Git):
+#   To allow Kargo to push commits to GitHub and pull private GHCR packages (if needed), create
+#   Kubernetes Secrets in the `order-api` namespace labeled `kargo.akuity.io/cred-type: git` (or `image`)
+#   or configure them in the Kargo UI under Project Settings -> Credentials:
+#     kubectl create secret generic github-creds -n order-api \
+#       --from-literal=repoURL=https://github.com/Dainik78/self-healing-gitops.git \
+#       --from-literal=username=Dainik78 \
+#       --from-literal=password=<GITHUB_PAT>
+#     kubectl label secret github-creds -n order-api kargo.akuity.io/cred-type=git
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Project
+metadata:
+  name: order-api
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: order-api
+  namespace: order-api
+spec:
+  subscriptions:
+    - image:
+        repoURL: ghcr.io/dainik78/order-api
+        imageSelectionStrategy: Digest
+        # Kargo v1.12+ uses `constraint` (replaces deprecated `semverConstraint`)
+        constraint: latest
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: dev
+  namespace: order-api
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: order-api
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - uses: git-clone
+          config:
+            repoURL: https://github.com/Dainik78/self-healing-gitops.git
+            checkout:
+              - branch: main
+                path: ./src
+        - uses: yaml-update
+          as: update-values
+          config:
+            path: ./src/charts/order-api/values-dev.yaml
+            updates:
+              - key: image.tag
+                value: ${{ quote(imageFrom("ghcr.io/dainik78/order-api").Tag) }}
+        - uses: git-commit
+          as: commit
+          config:
+            path: ./src
+            message: "chore(dev): promote order-api to ${{ imageFrom('ghcr.io/dainik78/order-api').Tag }}"
+        - uses: git-push
+          config:
+            path: ./src
+        - uses: argocd-update
+          config:
+            apps:
+              - name: order-api-dev
+                namespace: argocd
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: qa
+  namespace: order-api
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: order-api
+      sources:
+        stages:
+          - dev
+  promotionTemplate:
+    spec:
+      steps:
+        - uses: git-clone
+          config:
+            repoURL: https://github.com/Dainik78/self-healing-gitops.git
+            checkout:
+              - branch: main
+                path: ./src
+        - uses: yaml-update
+          as: update-values
+          config:
+            path: ./src/charts/order-api/values-qa.yaml
+            updates:
+              - key: image.tag
+                value: ${{ quote(imageFrom("ghcr.io/dainik78/order-api").Tag) }}
+        - uses: git-commit
+          as: commit
+          config:
+            path: ./src
+            message: "chore(qa): promote order-api to ${{ imageFrom('ghcr.io/dainik78/order-api').Tag }}"
+        - uses: git-push
+          config:
+            path: ./src
+        - uses: argocd-update
+          config:
+            apps:
+              - name: order-api-qa
+                namespace: argocd
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: prod
+  namespace: order-api
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: order-api
+      sources:
+        stages:
+          - qa
+  promotionTemplate:
+    spec:
+      steps:
+        - uses: git-clone
+          config:
+            repoURL: https://github.com/Dainik78/self-healing-gitops.git
+            checkout:
+              - branch: main
+                path: ./src
+        - uses: yaml-update
+          as: update-values
+          config:
+            path: ./src/charts/order-api/values-prod.yaml
+            updates:
+              - key: image.tag
+                value: ${{ quote(imageFrom("ghcr.io/dainik78/order-api").Tag) }}
+        - uses: git-commit
+          as: commit
+          config:
+            path: ./src
+            message: "chore(prod): promote order-api to ${{ imageFrom('ghcr.io/dainik78/order-api').Tag }}"
+        - uses: git-push
+          config:
+            path: ./src
+        - uses: argocd-update
+          config:
+            apps:
+              - name: order-api-prod
+                namespace: argocd

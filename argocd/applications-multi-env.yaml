@@ -1,0 +1,97 @@
+# Multi-Environment Argo CD Applications (dev -> qa -> prod)
+#
+# Why namespaces instead of 3 separate clusters?
+# On an 8 GB RAM workstation running kind (devops-stack), running 3 Kubernetes
+# control planes would exhaust memory. Using isolated namespaces (demo-dev,
+# demo-qa, demo-prod) on one cluster preserves RAM while preserving realistic
+# multi-environment GitOps promotion with Kargo + Argo CD + Argo Rollouts.
+#
+# Each Application includes the `kargo.akuity.io/authorized-stage` annotation
+# so the Kargo `argocd-update` promotion step is permitted to trigger syncs.
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: order-api-dev
+  namespace: argocd
+  annotations:
+    # Authorizes Kargo Stage `dev` in Project/namespace `order-api` to update/sync this app
+    kargo.akuity.io/authorized-stage: order-api:dev
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Dainik78/self-healing-gitops.git
+    targetRevision: main
+    path: charts/order-api
+    helm:
+      releaseName: order-api
+      valueFiles:
+        - values.yaml
+        - values-dev.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-dev
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: order-api-qa
+  namespace: argocd
+  annotations:
+    # Authorizes Kargo Stage `qa` in Project/namespace `order-api` to update/sync this app
+    kargo.akuity.io/authorized-stage: order-api:qa
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Dainik78/self-healing-gitops.git
+    targetRevision: main
+    path: charts/order-api
+    helm:
+      releaseName: order-api
+      valueFiles:
+        - values.yaml
+        - values-qa.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-qa
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: order-api-prod
+  namespace: argocd
+  annotations:
+    # Authorizes Kargo Stage `prod` in Project/namespace `order-api` to update/sync this app
+    kargo.akuity.io/authorized-stage: order-api:prod
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Dainik78/self-healing-gitops.git
+    targetRevision: main
+    path: charts/order-api
+    helm:
+      releaseName: order-api
+      valueFiles:
+        - values.yaml
+        - values-prod.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-prod
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
