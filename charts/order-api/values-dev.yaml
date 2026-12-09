@@ -4,7 +4,7 @@ replicaCount: 1
 
 image:
   repository: ghcr.io/dainik78/order-api
-  tag: "latest"
+  tag: latest
   pullPolicy: Always
 
 app:
