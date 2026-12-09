@@ -1,0 +1,28 @@
+replicaCount: 2
+
+image:
+  repository: order-api
+  tag: "v1"
+  pullPolicy: IfNotPresent
+
+app:
+  version: "v1"
+  bugMode: "false"
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+prometheus:
+  address: "http://prometheus-server.monitoring.svc.cluster.local"
+canary:
+  maxErrorRate: 0.05
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi

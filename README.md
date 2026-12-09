@@ -1,0 +1,147 @@
+# Self-Healing GitOps Platform with Automated Canary Rollbacks
+
+An end-to-end, production-grade **DevSecOps & Progressive Delivery** platform built on Kubernetes (`kind`), **Helm**, **ArgoCD**, **Argo Rollouts**, **Prometheus**, and **GitHub Actions**.  
+When a faulty release introduces HTTP 5xx errors, Prometheus metrics trigger an automated Argo Rollouts `AnalysisRun` failure that aborts the canary rollout and restores the healthy baseline version with **zero human intervention**—tuned to run reliably inside an **8 GB RAM** workstation.
+
+---
+
+## Architecture
+
+```text
++------------------+       push / PR       +-----------------------------------------------+
+|                  | --------------------> |               GitHub Actions CI               |
+|  GitHub Repo     |                       |  1. helm lint & helm template validation      |
+|  (Dainik78)      |                       |  2. Docker Buildx (non-root python:3.12-slim) |
+|                  | <-------------------- |  3. Trivy CVE Scan (block fixable CRITICAL)   |
++--------+---------+   image + tags        |  4. Push to ghcr.io/dainik78/order-api        |
+         |                                 +-----------------------------------------------+
+         | GitOps Poll / Webhook
+         v
++------------------+    sync (prune +      +-----------------------------------------------+
+|     ArgoCD       |      selfHeal)        |           Kubernetes (kind: devops-stack)     |
+|  (argocd ns)     | --------------------> |                                               |
++------------------+                       |  +-----------------------------------------+  |
+                                           |  |       Argo Rollouts (demo-app ns)       |  |
+                                           |  |  v1 Stable RS <---> v2 Canary RS (50%)  |  |
+                                           |  +-------------------+---------------------+  |
+                                           |                      |                        |
+                                           |         PromQL       | /metrics (10s scrape)  |
+                                           |    AnalysisRun       v                        |
+                                           |  +-----------------------------------------+  |
+                                           |  |   Prometheus (monitoring ns, 256Mi cap) |  |
+                                           |  +-----------------------------------------+  |
+                                           +-----------------------------------------------+
+```
+
+---
+
+## Tech Stack
+
+| Layer | Technology | Purpose |
+| :--- | :--- | :--- |
+| **Local Cluster** | `kind` (`devops-stack`) | Lightweight multi-namespace Kubernetes control plane on 8 GB RAM |
+| **Microservice** | Python 3.12, Flask, Gunicorn | `order-api` exposing `/`, `/health`, `/metrics`, and `BUG_MODE` fault injection |
+| **Packaging** | Helm v3 (`charts/order-api`) | Parameterized `Rollout`, `Service`, `AnalysisTemplate`, and env value overrides |
+| **GitOps CD** | ArgoCD | Declarative sync from `main` with `automated.prune` and `automated.selfHeal` |
+| **Progressive Delivery** | Argo Rollouts | Canary traffic shifting (`50%` -> `25s` pause -> `AnalysisRun` gate) |
+| **Observability** | Prometheus (`monitoring` ns) | 10s scrape interval evaluating 1-minute HTTP 5xx error ratio via PromQL |
+| **DevSecOps CI** | GitHub Actions, Trivy, GHCR | Chart validation, container build, CVE gating, and image publishing |
+
+---
+
+## Repository Structure
+
+```text
+self-healing-gitops/
+├── .github/
+│   └── workflows/
+│       └── ci.yml                       # Helm lint, Docker build, Trivy scan, GHCR push
+├── app/
+│   ├── Dockerfile                       # Non-root appuser, Gunicorn 1 worker / 4 threads
+│   ├── main.py                          # Flask API with /metrics Counter & BUG_MODE
+│   └── requirements.txt                 # Flask + Gunicorn dependencies
+├── argocd/
+│   └── application.yaml                 # ArgoCD Application (prune + selfHeal enabled)
+├── charts/
+│   └── order-api/
+│       ├── Chart.yaml                   # Helm chart metadata
+│       ├── values.yaml                  # Local kind defaults (order-api:v1)
+│       ├── values-staging.yaml          # Staging override (1 replica, 10% error limit)
+│       ├── values-prod.yaml             # Production override (2 replicas, 5% error limit)
+│       └── templates/
+│           ├── analysis-template.yaml   # Prometheus PromQL AnalysisTemplate
+│           ├── rollout.yaml             # Argo Rollout (50% canary + analysis step)
+│           └── service.yaml             # ClusterIP Service on port 80 -> 8080
+├── .gitignore
+└── README.md
+```
+
+---
+
+## Verified Self-Healing Canary Rollback Demo
+
+During live cluster testing in `devops-stack` (`demo-app` namespace):
+
+1. **Healthy Baseline (`v1`):** Deployed `order-api` with `BUG_MODE="false"` (`ReplicaSet order-api-8589d6d479`, `2/2 Running`).
+2. **Sustained Traffic:** Streamed continuous requests (`GET /` every `0.5s`) using an in-cluster `traffic-gen` pod.
+3. **Faulty Canary (`v2`):** Upgraded to `BUG_MODE="true"` (`ReplicaSet order-api-8f9b7c944`), shifting 50% weight to the canary and pausing `25s`.
+4. **Prometheus Detection:** `AnalysisTemplate` (`order-api-error-rate`) queried `http://prometheus-server.monitoring.svc.cluster.local` every `10s` (`count: 3`, `failureLimit: 1`, `successCondition: result[0] < 0.05`) and recorded:
+   - `15:01:04Z`: **28.9%** (`0.2889`) HTTP 5xx error rate
+   - `15:01:14Z`: **29.3%** (`0.2933`) HTTP 5xx error rate
+5. **Automated Recovery:** Exceeding the 5% threshold twice (`failed (2) > failureLimit (1)`) caused Argo Rollouts to emit `AnalysisRunFailed` and `RolloutAborted`, automatically scaling `v1` (`8589d6d479`) back from `1` to `2` pods and scaling broken `v2` (`8f9b7c944`) down from `1` to `0` pods with zero manual intervention.
+
+### Screenshots (Live Cluster Verification)
+
+**Control Plane (`argocd`, `argo-rollouts`, `monitoring`) & Helm Validation:**
+
+![Control Plane and Helm Lint](docs/images/cluster-stack.png)
+
+**Automated Canary Rollback Proof (`demo-app`):**
+
+![Canary Rollback Proof](docs/images/canary-rollback-proof.png)
+
+---
+
+## Engineering Challenges & Post-Mortem Fixes
+
+1. **8 GB RAM Pressure on Local Kubernetes**
+   - *Issue:* Running full observability and GitOps controllers together exhausted host memory.
+   - *Fix:* Removed duplicate `minikube` clusters, disabled Alertmanager, Pushgateway, Node Exporter, Kube State Metrics, and PersistentVolumes in Prometheus, capped Prometheus at `128Mi` request / `256Mi` limit, and scaled Argo Rollouts to `1` replica.
+2. **Gunicorn Multi-Worker Split Metrics**
+   - *Issue:* Running `--workers 2` split the in-memory `http_requests_total` Prometheus counter across separate OS processes (e.g., 10 requests recorded as 6 on one worker and 4 on the other), skewing scrape results.
+   - *Fix:* Switched `app/Dockerfile` to `--workers 1 --threads 4` so a single process owns 100% of in-memory metrics while still handling concurrent requests.
+3. **Prometheus 60s Default Scrape Delay**
+   - *Issue:* Default `60s` scrape intervals returned empty vectors during fast 25s canary windows.
+   - *Fix:* Updated Prometheus via `helm upgrade --reuse-values` to `scrape_interval=10s` and `scrape_timeout=5s`.
+4. **Helm & Argo Rollouts Syntax Collisions & File Pitfalls**
+   - *Issue:* Argo Rollouts `{{args.app-name}}` placeholders collided with Helm Go templating; Linux case-sensitivity (`Values.yaml` vs `values.yaml`), misplaced manifests outside `templates/`, YAML indentation errors, and an unsaved 0-byte `analysis-template.yaml` caused silent or broken renders.
+   - *Fix:* Escaped Argo Rollouts arguments with Go literal backticks (``{{`{{args.app-name}}`}}``), enforced lowercase `values.yaml` inside `charts/order-api/`, and validated every change with `helm lint` and `helm template`.
+5. **Canary Analysis False-Pass & No-Op Rollout Traps**
+   - *Issue:* An early `v2` test passed with `0` error rate because traffic generation expired before the `25s` pause ended; re-applying identical `v2` values produced a no-op because the pod template hash (`8f9b7c944`) did not change.
+   - *Fix:* Always reset to a clean `v1` baseline (`8589d6d479`) and maintain a continuous in-cluster traffic loop throughout the canary and analysis window.
+
+---
+
+## Local Reproduction & GitOps Setup
+
+### 1. Validate the Helm Chart Locally
+```bash
+helm lint ./charts/order-api
+helm template order-api ./charts/order-api -f charts/order-api/values.yaml -f charts/order-api/values-prod.yaml -n demo-app
+```
+
+### 2. Deploy Locally on `kind` (`devops-stack`)
+```bash
+# Deploy healthy v1 baseline
+helm upgrade --install order-api ./charts/order-api -n demo-app --create-namespace
+
+# Trigger faulty v2 canary (with sustained traffic running) to observe auto-rollback
+helm upgrade order-api ./charts/order-api -n demo-app --set app.version=v2 --set app.bugMode=true
+kubectl argo rollouts get rollout order-api -n demo-app --watch
+```
+
+### 3. Enable Declarative GitOps with ArgoCD
+```bash
+kubectl apply -f argocd/application.yaml
+kubectl get application order-api -n argocd
+```

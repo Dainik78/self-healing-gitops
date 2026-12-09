@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ .Release.Name }}-error-rate
+spec:
+  args:
+    - name: app-name
+    - name: namespace
+  metrics:
+    - name: http-5xx-error-rate
+      interval: 10s
+      count: 3
+      failureLimit: 1
+      successCondition: result[0] < {{ .Values.canary.maxErrorRate }}
+      provider:
+        prometheus:
+          address: {{ .Values.prometheus.address }}
+          query: |
+            (sum(increase(http_requests_total{app="{{`{{args.app-name}}`}}",namespace="{{`{{args.namespace}}`}}",status="500"}[1m])) or vector(0)) / ((sum(increase(http_requests_total{app="{{`{{args.app-name}}`}}",namespace="{{`{{args.namespace}}`}}"}[1m])) > 0) or vector(1))
