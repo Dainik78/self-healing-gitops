@@ -114,6 +114,24 @@ During live cluster testing in `devops-stack` (`demo-app` namespace):
 
 ![Order API Prometheus Metrics](docs/images/metrics-endpoint.png)
 
+**Kargo Multi-Environment Project & Warehouse (`order-api`):**
+
+![Kargo Projects Overview](docs/images/kargo-projects.png)
+
+**Kargo `dev` Stage Promotion (`step-4` `git-push` Auth Diagnosis):**
+
+![Kargo Promotion Step-4 Error](docs/images/kargo-promotion-step4-error.png)
+
+**Kargo `dev` & `qa` Stage Promotions Succeeded (All 5 Steps Green):**
+
+![Kargo Dev Promotion Succeeded](docs/images/kargo-dev-promotion-succeeded.png)
+
+![Kargo QA Promotion Succeeded](docs/images/kargo-qa-promotion-succeeded.png)
+
+**Kargo Multi-Environment Pipeline (`dev` -> `qa` -> `prod` Ready & Healthy):**
+
+![Kargo Pipeline Dev QA Prod Healthy](docs/images/kargo-pipeline-dev-qa-prod-healthy.png)
+
 ---
 
 ## Engineering Challenges & Post-Mortem Fixes
@@ -178,12 +196,12 @@ On an **8 GB RAM** workstation running `kind` (`devops-stack`), spinning up 3 se
 kubectl apply -f argocd/applications-multi-env.yaml
 kubectl apply -f kargo/pipeline.yaml
 
-# 2. (Optional) Add GitHub PAT secret in `order-api` namespace so Kargo can push promotion commits
-# kubectl create secret generic github-creds -n order-api \
+# 2. Add GitHub PAT secret (`github-repo-creds`) in `order-api` namespace so Kargo `git-push` can authenticate
+# kubectl create secret generic github-repo-creds -n order-api \
 #   --from-literal=repoURL=https://github.com/Dainik78/self-healing-gitops.git \
 #   --from-literal=username=Dainik78 \
 #   --from-literal=password=<YOUR_GITHUB_PAT>
-# kubectl label secret github-creds -n order-api kargo.akuity.io/cred-type=git
+# kubectl label secret github-repo-creds -n order-api kargo.akuity.io/cred-type=git
 
 # 3. Inspect Kargo Warehouse, Stages, and Argo CD Applications
 kubectl get warehouse,stage,freight -n order-api
@@ -196,3 +214,10 @@ kubectl port-forward svc/kargo-api -n kargo 8444:443
 kubectl delete -f argocd/applications-multi-env.yaml
 kubectl delete -f kargo/pipeline.yaml
 ```
+
+### Troubleshooting: `step-4` (`git-push`) Authentication Failure
+During initial `dev` stage promotion, `git-clone`, `yaml-update`, and `git-commit` succeeded, while `step-4` (`git-push`) failed with:
+```text
+error pushing commits to remote: error pushing branch: error executing cmd [/usr/bin/git push origin HEAD:main]: fatal: could not read Username for 'https://github.com': No such device or address
+```
+**Root Cause & Fix:** Kargo had no Git credentials Secret in the `order-api` namespace for `https://github.com/Dainik78/self-healing-gitops.git`. Creating the `github-repo-creds` Kubernetes Secret in `order-api` with `repoURL`, `username`, and `password` (a GitHub PAT with `repo` scope) and labeling it `kargo.akuity.io/cred-type=git` supplies HTTPS push authentication at runtime without storing any tokens in Git.

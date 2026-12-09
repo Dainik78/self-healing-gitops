@@ -8,14 +8,14 @@
 #   4. Argo Rollouts     -> Executes canary traffic shifting + Prometheus AnalysisRun auto-rollback.
 #
 # Credentials / Secrets (NEVER hardcode tokens in Git):
-#   To allow Kargo to push commits to GitHub and pull private GHCR packages (if needed), create
-#   Kubernetes Secrets in the `order-api` namespace labeled `kargo.akuity.io/cred-type: git` (or `image`)
-#   or configure them in the Kargo UI under Project Settings -> Credentials:
-#     kubectl create secret generic github-creds -n order-api \
+#   `github-repo-creds` in namespace `order-api` with label `kargo.akuity.io/cred-type=git`
+#   supplies HTTPS push authentication at runtime for `git-push` (and private GHCR pulls
+#   can use `kargo.akuity.io/cred-type=image` if needed):
+#     kubectl create secret generic github-repo-creds -n order-api \
 #       --from-literal=repoURL=https://github.com/Dainik78/self-healing-gitops.git \
 #       --from-literal=username=Dainik78 \
 #       --from-literal=password=<GITHUB_PAT>
-#     kubectl label secret github-creds -n order-api kargo.akuity.io/cred-type=git
+#     kubectl label secret github-repo-creds -n order-api kargo.akuity.io/cred-type=git
 ---
 apiVersion: kargo.akuity.io/v1alpha1
 kind: Project
